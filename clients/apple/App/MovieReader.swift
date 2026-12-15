@@ -1223,7 +1223,7 @@ struct MovieReader: View {
     controller.updatesNowPlayingInfoCenter = automaticNowPlaying
     // Use the system PiP handoff whenever the device supports it.  AVPlayer
     // retains the current time and resumes the same item when PiP returns.
-    controller.allowsPictureInPicturePlayback = AVPictureInPictureController.isPictureInPictureSupported
+    controller.allowsPictureInPicturePlayback = AVPictureInPictureController.isPictureInPictureSupported()
     if #available(iOS 14.2, *) {
       controller.canStartPictureInPictureAutomaticallyFromInline = true
     }

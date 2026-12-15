@@ -817,7 +817,9 @@ struct ParkFlowLayout<Content: View>: View {
 
     var body: some View {
         if #available(iOS 16.0, macOS 13.0, *) {
-            ParkNativeFlowLayout(spacing: spacing, lineSpacing: lineSpacing, content: content)
+            ParkNativeFlowLayout(spacing: spacing, lineSpacing: lineSpacing) {
+                content()
+            }
         } else {
             LazyVGrid(
                 columns: [GridItem(.adaptive(minimum: 84), spacing: spacing, alignment: .leading)],

@@ -837,6 +837,135 @@ enum SourceResultsMerge {
     return catalog?.feeds.first { $0.key == feed }?.options ?? []
   }
 
+  @ViewBuilder private var headerBar: some View {
+    HStack {
+      Button(tr("返回"), action: close)
+      Text(site.name ?? site.key).font(.headline)
+      TranslationControls(page: translationPage, tr: tr)
+      Button { refreshResults() } label: { Image(systemName: "arrow.clockwise") }
+        .accessibilityLabel(Text(tr("刷新")))
+        .accessibilityIdentifier("site-results-refresh")
+        .disabled(loading || awaitingSearch || (keyword.isEmpty && !filterSearch && startingLink == nil && feed == nil))
+      if catalog?.hasSettings == true { Button(tr("站点设置")) { showLogin = true } }
+      if site.album, catalog != nil, startingLink == nil, !awaitingSearch, searching || feed != nil {
+        Button(tr("相册")) { openAlbum() }
+      }
+      if site.category == "shortvideo", site.nativeVideo, catalog != nil, !awaitingSearch {
+        Button(tr("短视频模式")) { shortStart = nil; showShorts = true }
+          .accessibilityIdentifier("short-range")
+      }
+    }.padding(.horizontal)
+  }
+
+  @ViewBuilder private var controlsBar: some View {
+    HStack {
+      if !searching, let catalog, catalog.feeds.count > 1 {
+        Menu {
+          ForEach(catalog.feeds) { channel in
+            Button(catalog.localized(channel.label ?? channel.key)) {
+              guard channel.key != feed else { return }
+              chosenFeed = channel.key
+              restartResults()
+            }
+          }
+        } label: {
+          Text(catalog.feeds.first { $0.key == feed }.map { catalog.localized($0.label ?? $0.key) } ?? tr("全部站点"))
+        }
+      }
+      if startingLink == nil && (!searchOnly || site.search == true) && (searching || feed != nil) {
+        Button(tr("筛选")) {
+          if filters[scope] == nil {
+            preparingFilters = true
+            attempt += 1
+          } else { showFilters = true }
+        }.disabled(catalog == nil || (loading && filters[scope] == nil))
+      }
+      if !searchOnly && site.random && startingTag == nil && startingLink == nil {
+        Button(tr(randomRequest == nil ? "随机一部" : "取消")) {
+          randomError = nil
+          randomRequest = randomRequest == nil ? UUID() : nil
+        }
+        .task(id: randomRequest) {
+          guard randomRequest != nil else { return }
+          do {
+            let reference = try await randomPrompt.perform { ticket in
+              try await session.randomReference(library, site: site, confirmation: ticket)
+            }
+            let target = try await randomPrompt.perform { ticket in
+              try await session.resolveWorkReference(library, site: site, reference: reference, confirmation: ticket)
+            }
+            try Task.checkCancellation()
+            randomRequest = nil
+            randomTarget = target
+          } catch {
+            if !Task.isCancelled { randomError = siteMessage(error); randomRequest = nil }
+          }
+        }.siteConfirmation(randomPrompt, tr: tr)
+      }
+    }
+  }
+
+  @ViewBuilder private var resultsList: some View {
+    let filterVoice = site.mediaType == "voice" && referenceDomain == nil && !awaitingSearch && (searching || feed != nil)
+    let visible = filterVoice ? works.filter { $0.matchesVoiceFilters(form: voiceForm, language: voiceLanguage) } : works
+    List {
+      if filterVoice {
+        Picker(tr("媒体类型"), selection: $voiceForm) {
+          ForEach(["all", "audioOnly", "videoOnly", "mixed", "unknown"], id: \.self) { key in
+            Text(tr(["audioOnly": "纯音频", "videoOnly": "带视频", "mixed": "音画混合", "unknown": "未标注"][key] ?? "全部")).tag(key)
+          }
+        }.pickerStyle(.menu)
+        Picker(tr("语言"), selection: $voiceLanguage) {
+          ForEach(["all", "chineseSpoken", "chineseSubtitled", "foreignOriginal", "unknown"], id: \.self) { key in
+            Text(tr(["chineseSpoken": "中文配音", "chineseSubtitled": "中文字幕", "foreignOriginal": "外语原版", "unknown": "未标注"][key] ?? "全部")).tag(key)
+          }
+        }.pickerStyle(.menu)
+      }
+      if visible.isEmpty {
+        Text(tr("暂无内容")).foregroundStyle(.secondary)
+      } else if referenceDomain != nil || site.browseLayout == "list" || site.mediaType == "novel" || site.mediaType == "article" {
+        ForEach(visible) { item in
+          ParkWorkRow(session: session, library: library, site: site, work: item, locale: locale, tr: tr,
+            translationPage: translationPage,
+            status: statuses[item.id],
+            onOpen: { selected = item },
+            onBlocked: { works.removeAll { $0.id == item.id } })
+        }
+      } else {
+        let aspect = ParkAspect.batchAspect(for: visible, mediaType: site.mediaType, category: site.category)
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 148), spacing: 12)], spacing: 16) {
+          ForEach(visible) { item in
+            ParkWorkCard(session: session, library: library, site: site, work: item, aspect: aspect,
+              locale: locale, tr: tr, translationPage: translationPage,
+              status: statuses[item.id],
+              isLive: site.category == "live",
+              onOpen: { selected = item },
+              onBlocked: { works.removeAll { $0.id == item.id } })
+          }
+        }
+      }
+      if let problem {
+        Text(tr(problem))
+        if problem == "这个站点需要登录后才能浏览" { Button(tr("去登录")) { showLogin = true } }
+        Button(tr("重试")) { attempt += 1 }
+      } else if loading {
+        ProgressView()
+      } else if awaitingSearch {
+        Text(tr(site.search == true ? "站点页不自动加载作品，输入关键词后搜索" : "此站点不支持搜索"))
+      } else if next {
+        ParkAutoLoadFooter(hasNext: true, loading: loading, paused: paused, error: nil, totalLoaded: visible.count, tr: tr) {
+          loading = true
+          paused = false
+          emptyPages = 0
+          page += 1
+          attempt += 1
+        }
+      } else if visible.isEmpty {
+        Text(tr("暂无内容"))
+      }
+    }
+  }
+
   var body: some View {
     Group {
       if let target = selected?.id ?? randomTarget {
@@ -850,23 +979,7 @@ enum SourceResultsMerge {
         ) { selected = nil; randomTarget = nil }.id(target) }
       } else {
         VStack(alignment: .leading) {
-          HStack {
-            Button(tr("返回"), action: close)
-            Text(site.name ?? site.key).font(.headline)
-            TranslationControls(page: translationPage, tr: tr)
-            Button { refreshResults() } label: { Image(systemName: "arrow.clockwise") }
-              .accessibilityLabel(Text(tr("刷新")))
-              .accessibilityIdentifier("site-results-refresh")
-              .disabled(loading || awaitingSearch || (keyword.isEmpty && !filterSearch && startingLink == nil && feed == nil))
-            if catalog?.hasSettings == true { Button(tr("站点设置")) { showLogin = true } }
-            if site.album, catalog != nil, startingLink == nil, !awaitingSearch, searching || feed != nil {
-              Button(tr("相册")) { openAlbum() }
-            }
-            if site.category == "shortvideo", site.nativeVideo, catalog != nil, !awaitingSearch {
-              Button(tr("短视频模式")) { shortStart = nil; showShorts = true }
-                .accessibilityIdentifier("short-range")
-            }
-          }.padding(.horizontal)
+          headerBar
           if (site.search == true || referenceDomain != nil && site.metadataSearch) && startingLink == nil {
             HStack {
               TextField(tr("搜索"), text: $input).onSubmit(submit)
@@ -874,106 +987,9 @@ enum SourceResultsMerge {
               Button(tr("搜索"), action: submit)
             }.padding(.horizontal)
           }
-          HStack {
-            if !searching, let catalog, catalog.feeds.count > 1 {
-              Menu {
-                ForEach(catalog.feeds) { channel in
-                  Button(catalog.localized(channel.label ?? channel.key)) {
-                    guard channel.key != feed else { return }
-                    chosenFeed = channel.key
-                    restartResults()
-                  }
-                }
-              } label: {
-                Text(catalog.feeds.first { $0.key == feed }.map { catalog.localized($0.label ?? $0.key) } ?? tr("全部站点"))
-              }
-            }
-            if startingLink == nil && (!searchOnly || site.search == true) && (searching || feed != nil) {
-              Button(tr("筛选")) {
-                if filters[scope] == nil {
-                  preparingFilters = true
-                  attempt += 1
-                } else { showFilters = true }
-              }.disabled(catalog == nil || (loading && filters[scope] == nil))
-            }
-            if !searchOnly && site.random && startingTag == nil && startingLink == nil {
-              Button(tr(randomRequest == nil ? "随机一部" : "取消")) {
-                randomError = nil
-                randomRequest = randomRequest == nil ? UUID() : nil
-              }
-              .task(id: randomRequest) {
-                guard randomRequest != nil else { return }
-                do {
-                  let reference = try await randomPrompt.perform { ticket in
-                    try await session.randomReference(library, site: site, confirmation: ticket)
-                  }
-                  let target = try await randomPrompt.perform { ticket in
-                    try await session.resolveWorkReference(library, site: site, reference: reference, confirmation: ticket)
-                  }
-                  try Task.checkCancellation()
-                  randomRequest = nil
-                  randomTarget = target
-                } catch {
-                  if !Task.isCancelled { randomError = siteMessage(error); randomRequest = nil }
-                }
-              }.siteConfirmation(randomPrompt, tr: tr)
-            }
-          }
+          controlsBar
           if let randomError { Text(tr(randomError)).font(.caption) }
-          List {
-            let filterVoice=site.mediaType=="voice" && referenceDomain==nil && !awaitingSearch && (searching || feed != nil)
-            if filterVoice{
-              Picker(tr("媒体类型"),selection:$voiceForm){
-                ForEach(["all","audioOnly","videoOnly","mixed","unknown"],id:\.self){key in Text(tr(["audioOnly":"纯音频","videoOnly":"带视频","mixed":"音画混合","unknown":"未标注"][key] ?? "全部")).tag(key)}
-              }.pickerStyle(.menu)
-              Picker(tr("语言"),selection:$voiceLanguage){
-                ForEach(["all","chineseSpoken","chineseSubtitled","foreignOriginal","unknown"],id:\.self){key in Text(tr(["chineseSpoken":"中文配音","chineseSubtitled":"中文字幕","foreignOriginal":"外语原版","unknown":"未标注"][key] ?? "全部")).tag(key)}
-              }.pickerStyle(.menu)
-            }
-            let visible=filterVoice ? works.filter{$0.matchesVoiceFilters(form:voiceForm,language:voiceLanguage)}:works
-            if visible.isEmpty {
-              Text(tr("暂无内容")).foregroundStyle(.secondary)
-            } else if referenceDomain != nil || site.browseLayout == "list" || site.mediaType == "novel" || site.mediaType == "article" {
-              ForEach(visible) { item in
-                ParkWorkRow(session: session, library: library, site: site, work: item, locale: locale, tr: tr,
-                  translationPage: translationPage,
-                  status: statuses[item.id],
-                  onOpen: { selected = item },
-                  onBlocked: { works.removeAll { $0.id == item.id } })
-              }
-            } else {
-              let aspect = ParkAspect.batchAspect(for: visible, mediaType: site.mediaType, category: site.category)
-              LazyVGrid(columns: [GridItem(.adaptive(minimum: 148), spacing: 12)], spacing: 16) {
-                ForEach(visible) { item in
-                  ParkWorkCard(session: session, library: library, site: site, work: item, aspect: aspect,
-                    locale: locale, tr: tr, translationPage: translationPage,
-                    status: statuses[item.id],
-                    onOpen: { selected = item },
-                    onBlocked: { works.removeAll { $0.id == item.id } },
-                    isLive: site.category == "live")
-                }
-              }
-            }
-            if let problem {
-              Text(tr(problem))
-              if problem == "这个站点需要登录后才能浏览" { Button(tr("去登录")) { showLogin = true } }
-              Button(tr("重试")) { attempt += 1 }
-            } else if loading {
-              ProgressView()
-            } else if awaitingSearch {
-              Text(tr(site.search == true ? "站点页不自动加载作品，输入关键词后搜索" : "此站点不支持搜索"))
-            } else if next {
-              ParkAutoLoadFooter(hasNext: true, loading: loading, paused: paused, error: nil, totalLoaded: visible.count, tr: tr) {
-                loading = true
-                paused = false
-                emptyPages = 0
-                page += 1
-                attempt += 1
-              }
-            } else if visible.isEmpty {
-              Text(tr("暂无内容"))
-            }
-          }
+          resultsList
         }
       }
     }
