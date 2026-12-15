@@ -423,6 +423,9 @@ impl SourceCatalog {
             object.remove("repositoryUrl");
         }
         row["sha256"] = json!(preview.sha256);
+        // Persist the declaration the user reviewed. A later evaluation of the
+        // same script must not become a new source of network/cookie authority.
+        row["authorizedManifest"] = preview.manifest.clone();
         let mut generation = [0u8; 16];
         getrandom::fill(&mut generation).map_err(|_| Error::Storage)?;
         row["installGeneration"] = json!(u128::from_be_bytes(generation).to_string());

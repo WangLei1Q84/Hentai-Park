@@ -184,6 +184,10 @@ public sealed class ParkHttpService : IDisposable
         {
             for (var hop = 0; hop <= 5; hop++)
             {
+                // Apply this before cookies/body and before either direct or proxy transport.
+                if (currentUri.Scheme != Uri.UriSchemeHttps || !currentUri.IsDefaultPort ||
+                    !string.IsNullOrEmpty(currentUri.UserInfo))
+                    throw new SourceError("BLOCKED", "访问受限");
                 var usePinned = hop == 0 && connectAddress is not null;
                 var invoker = usePinned
                     ? (oneShotInvoker = CreateInvoker(AppSettings.Instance.Proxy, connectAddress))
@@ -445,36 +449,42 @@ public sealed class ParkHttpService : IDisposable
             },
         };
 
-        if (hasProxy)
+        var proxy = hasProxy ? PublicProxyTunnel.Parse(proxyRaw) : null;
+        // SocketsHttpHandler otherwise sends CONNECT with the hostname, allowing the
+        // proxy to resolve it again after our DNS check. Return a pinned IP tunnel.
+        handler.UseProxy = false;
+        handler.ConnectCallback = async (context, token) =>
         {
-            var normalized = proxyRaw.Contains("://", StringComparison.Ordinal) ? proxyRaw : $"http://{proxyRaw}";
-            handler.Proxy = new WebProxy(normalized);
-            handler.UseProxy = true;
-        }
-        else
-        {
-            handler.UseProxy = false;
-            handler.ConnectCallback = async (context, token) =>
-            {
-                var host = context.DnsEndPoint.Host;
-                var port = context.DnsEndPoint.Port;
-                var candidates = pinnedIp is not null
-                    ? [pinnedIp]
-                    : await PublicAddressValidator.ResolveValidatedAddressesAsync(host, allowFakeIp: true, token).ConfigureAwait(false);
+            var host = context.DnsEndPoint.Host;
+            var port = context.DnsEndPoint.Port;
+            var candidates = pinnedIp is not null
+                ? [pinnedIp]
+                : await PublicAddressValidator.ResolveValidatedAddressesAsync(host, allowFakeIp: proxy is null, token).ConfigureAwait(false);
 
-                var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
-                try
+            if (proxy is not null)
+            {
+                Exception? failure = null;
+                foreach (var candidate in candidates)
                 {
-                    await socket.ConnectAsync(candidates, port, token).ConfigureAwait(false);
-                    return new NetworkStream(socket, ownsSocket: true);
+                    try { return await PublicProxyTunnel.ConnectAsync(proxy, candidate, port, token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                    catch (Exception ex) { failure = ex; }
                 }
-                catch
-                {
-                    socket.Dispose();
-                    throw;
-                }
-            };
-        }
+                throw failure ?? new SourceError("BLOCKED", "访问受限");
+            }
+
+            var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            try
+            {
+                await socket.ConnectAsync(candidates, port, token).ConfigureAwait(false);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        };
 
         return new HttpMessageInvoker(handler, disposeHandler: true);
     }

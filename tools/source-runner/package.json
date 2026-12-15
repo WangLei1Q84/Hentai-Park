@@ -3,10 +3,13 @@
   "private": true,
   "type": "module",
   "description": "Develop and smoke-test HentaiPark source scripts against live sites",
+  "engines": {"node": ">=22.13.0"},
   "dependencies": {
     "@mtproto/core": "6.3.0",
+    "core-js-pure": "3.51.0",
     "esbuild": "0.25.12",
     "linkedom": "^0.18.12",
+    "quickjs-emscripten": "0.31.0",
     "tough-cookie": "6.1.0"
   }
 }

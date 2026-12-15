@@ -14,7 +14,7 @@
 
 - Плагины работают во встроенном отдельном движке JS (QuickJS в ядре на Android и Apple, QuickJS в серверном подпроцессе в Web, безоконный WebView2 в Windows), с современным JS и `DOMParser`. Нативный слой даёт криптографию, cookie и нативный HTTP; у нативного HTTP нет ограничений CORS, а сеть браузера и медиа подчиняются собственным правилам, описанным ниже.
 - Среда выполнения запускается и освобождается по мере необходимости. Не рассчитывайте на запуск скрипта при старте приложения или на сохранение глобальных переменных между вызовами.
-- Та же среда ([`assets/runtime/park_runtime.js`](../../../assets/runtime/park_runtime.js)) работает в Node, так что во время разработки можно проверять работу с настоящими сайтами. Хост на Node — инструмент разработки, а не песочница для недоверенных скриптов.
+- Хост разработки Node.js 22.13.0+ использует ту же среду ([`assets/runtime/park_runtime.js`](../../../assets/runtime/park_runtime.js)) в дочернем процессе QuickJS WASM. Код плагинов не выполняется в Node/V8; хост фиксирует принадлежность источника и разрешения, объявленные при установке.
 
 ### Минимальный плагин
 
@@ -53,14 +53,22 @@ Use a temporary ignored local validation script; verify the relevant source flow
 
 ```js
 import { loadSource } from '../tools/source-runner/host.mjs';
-const { manifest } = await loadSource('nhentai.js');
-console.log(manifest.key, manifest.version);
+const { manifest, close } = await loadSource('nhentai.js');
+try {
+  console.log(manifest.key, manifest.version);
+} finally {
+  close();
+}
 ```
 
 ```powershell
 npm ci --prefix 'tools/source-runner'
 node <local-validation-script>
 ```
+
+`loadSource()` возвращает `{ manifest, call, close }`: загрузка только читает декларацию, а первый `call()` выполняет инициализацию. Используйте `call(method, ...args)` и вызывайте `close()` в `finally`. Исходный объект `def` больше не предоставляется.
+
+Нативное ядро сохраняет полную подтверждённую декларацию в `authorizedManifest`, привязанную к SHA-256 скрипта; Windows также использует запись установки. Повторное выполнение и `init` не могут расширять разрешения сети, Cookie, изображений и аккаунтов. Старые загруженные плагины без такой записи нужно переустановить поверх существующих из исходного источника; аккаунты и библиотека сохраняются. Встроенные плагины с проверенным хешем используют доверенную декларацию.
 
 ## Поля manifest
 

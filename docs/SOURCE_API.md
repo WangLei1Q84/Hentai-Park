@@ -14,7 +14,7 @@ HentaiPark 的每个站点都是一个独立的 JavaScript 插件。应用在运
 
 - 插件运行在应用内独立的 JS 引擎中（Android、Apple 为核心内嵌的 QuickJS，Web 为服务端子进程中的 QuickJS，Windows 为无界面 WebView2），有完整的现代 JS 与 `DOMParser`。原生层提供加解密、Cookie 和原生 HTTP；原生 HTTP 没有 CORS 限制，浏览器网络和媒体请求遵循下文各自的规则。
 - 宿主按需启动或回收运行时。插件不能假定应用启动时已执行脚本，也不能依赖全局变量在多次调用之间保留。
-- 同一份运行时（[`assets/runtime/park_runtime.js`](../assets/runtime/park_runtime.js)）也能在 Node 中运行，开发时可以直接对真实站点做冒烟测试。Node 宿主只用于开发，不是不受信任脚本的安全沙箱。
+- Node.js 22.13.0+ 的开发宿主复用同一份运行时（[`assets/runtime/park_runtime.js`](../assets/runtime/park_runtime.js)），通过 QuickJS WASM 子进程执行插件。插件不在 Node/V8 中执行，宿主桥接固定站点归属和安装声明的权限。
 
 ### 最小插件
 
@@ -53,14 +53,22 @@ Park.register({
 
 ```js
 import { loadSource } from '../tools/source-runner/host.mjs';
-const { manifest } = await loadSource('nhentai.js');
-console.log(manifest.key, manifest.version);
+const { manifest, close } = await loadSource('nhentai.js');
+try {
+  console.log(manifest.key, manifest.version);
+} finally {
+  close();
+}
 ```
 
 ```powershell
 npm ci --prefix 'tools/source-runner'
 node <local-validation-script>
 ```
+
+`loadSource()` 返回 `{ manifest, call, close }`；只载入声明，首次 `call()` 才初始化插件。使用 `call(方法, ...参数)`，结束时在 `finally` 中调用 `close()`；不再暴露原始 `def` 对象。
+
+原生端把安装时确认的完整声明保存为 `authorizedManifest` 并绑定脚本 SHA-256；Windows 同样使用安装记录中的完整声明。重新求值或 `init` 不能扩大网络、Cookie、图片或账号权限。旧版下载插件缺少授权声明时停止执行，需要从原来源原位重装；账号状态和书库保留。随应用分发且有摘要校验的内置插件继续使用可信脚本声明。
 
 ## manifest 字段
 

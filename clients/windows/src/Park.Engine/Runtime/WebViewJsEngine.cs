@@ -208,6 +208,7 @@ public sealed class WebViewJsEngine : IAsyncDisposable
     public async Task<JsonNode?> InvokeAsync(
         string sourceKey,
         string scriptCode,
+        SourceManifest? expectedManifest,
         JsonObject initialState,
         string method,
         object?[] args,
@@ -216,7 +217,7 @@ public sealed class WebViewJsEngine : IAsyncDisposable
         Action<SourceManifest>? loaded = null, ReviewSitePage? review = null, bool requireCurrentScript = false,
         SiteVerification? resume = null, bool manualVerification = false)
     {
-        if (NeedsDispatch) return await _ui!.StartNew(() => InvokeAsync(sourceKey, scriptCode, initialState, method, args, hostWindowHandle, ct, loaded, review, requireCurrentScript, resume, manualVerification), ct).Unwrap();
+        if (NeedsDispatch) return await _ui!.StartNew(() => InvokeAsync(sourceKey, scriptCode, expectedManifest, initialState, method, args, hostWindowHandle, ct, loaded, review, requireCurrentScript, resume, manualVerification), ct).Unwrap();
         if (_disposed || _suspended) throw new SourceError("CANCELLED", "应用正在关闭");
 
         while (true)
@@ -227,6 +228,8 @@ public sealed class WebViewJsEngine : IAsyncDisposable
             {
                 try
                 {
+                    if (expectedManifest is not null && !JsonNode.DeepEquals(expectedManifest.RawManifest, runtime.Manifest.RawManifest))
+                        throw new SourceError("CONFIG", "访问受限");
                     if (requireCurrentScript && !runtime.MatchesScript(scriptCode))
                         throw new SourceError("CONFIG", "站点脚本已更改，请重新打开资源");
                     if (initialState["settings"] is JsonObject settings)
@@ -262,7 +265,7 @@ public sealed class WebViewJsEngine : IAsyncDisposable
                 }
                 creation = new Creation();
                 _creating.Add(sourceKey, creation);
-                _ = CreateRuntimeAsync(sourceKey, scriptCode, initialState, hostWindowHandle, creation);
+                _ = CreateRuntimeAsync(sourceKey, scriptCode, expectedManifest, initialState, hostWindowHandle, creation);
             }
             creation.Waiters++;
             try { await creation.Result.Task.WaitAsync(ct); }
@@ -274,7 +277,7 @@ public sealed class WebViewJsEngine : IAsyncDisposable
         }
     }
 
-    private async Task CreateRuntimeAsync(string sourceKey, string scriptCode, JsonObject initialState,
+    private async Task CreateRuntimeAsync(string sourceKey, string scriptCode, SourceManifest? expectedManifest, JsonObject initialState,
         nint hostWindowHandle, Creation creation)
     {
         var ct = creation.Lifetime.Token;
@@ -286,7 +289,7 @@ public sealed class WebViewJsEngine : IAsyncDisposable
             var runtime = new IsolatedSourceRuntime(sourceKey, sandboxed: false, env, runtimeJs, _http, _cookies, _onPersist);
             try
             {
-                await runtime.LoadAndSetupAsync(scriptCode, initialState, _parent == 0 ? hostWindowHandle : _parent, ct);
+                await runtime.LoadAndSetupAsync(scriptCode, expectedManifest, initialState, _parent == 0 ? hostWindowHandle : _parent, ct);
                 ct.ThrowIfCancellationRequested();
                 if (_disposed || _suspended) throw new OperationCanceledException();
                 if (_parent != 0) runtime.ChangeParent(_parent);
@@ -453,6 +456,7 @@ internal sealed class IsolatedSourceRuntime : IAsyncDisposable
     }
     private CoreWebView2? _webView;
     private SourceManifest? _manifest;
+    private bool _authorized;
     internal SourceManifest Manifest => _manifest ?? throw new SourceError("CONFIG", "站点未加载");
     private byte[]? _scriptDigest;
     internal bool MatchesScript(string code) => _scriptDigest is not null &&
@@ -573,22 +577,27 @@ internal sealed class IsolatedSourceRuntime : IAsyncDisposable
         return new ScriptProbeResult(key, manifest);
     }
 
-    public async Task<SourceManifest> LoadAndSetupAsync(string scriptCode, JsonObject state, nint hostHwnd, CancellationToken ct)
+    public async Task<SourceManifest> LoadAndSetupAsync(string scriptCode, SourceManifest? expectedManifest, JsonObject state, nint hostHwnd, CancellationToken ct)
     {
         var probed = await LoadAndProbeAsync(scriptCode, hostHwnd, ct);
+        if (expectedManifest is not null && !JsonNode.DeepEquals(expectedManifest.RawManifest, probed.Manifest.RawManifest))
+            throw new SourceError("CONFIG", "访问受限");
         _scriptDigest = SHA256.HashData(Encoding.UTF8.GetBytes(scriptCode));
         if (!string.IsNullOrEmpty(_sourceKey) && !string.Equals(probed.Key, _sourceKey, StringComparison.Ordinal))
         {
             throw new SourceError("CONFIG", "脚本注册的标识与安装记录不一致");
         }
+        _authorized = true;
 
         var setupScript = $$"""
             Park.setup({{JsonSerializer.Serialize(_sourceKey)}}, {{state.ToJsonString()}}, { waitForInit: true })
             """;
         // Execute async setup via Promise wrapper into WebMessage or polling helper
         var raw = await EvaluateAsyncPromiseAsync(setupScript, ct);
-        if (raw is JsonObject updatedManifest)
-            _manifest = SourceManifest.FromJson(updatedManifest);
+        // Keep the host-authorized declaration fixed across plugin initialization.
+        if (raw is not JsonObject updatedManifest ||
+            !JsonNode.DeepEquals(probed.Manifest.RawManifest, updatedManifest))
+            throw new SourceError("CONFIG", "访问受限");
 
         _appliedSettings = state["settings"]?.ToJsonString() ?? "{}";
         return _manifest!;
@@ -779,6 +788,7 @@ internal sealed class IsolatedSourceRuntime : IAsyncDisposable
         {
             if (_disposed) throw new SourceError("CONFIG", "站点运行环境已关闭");
             if (_sandboxed) throw new SourceError("CONFIG", "安装前预览时不允许访问网络与存储");
+            if (!_authorized) throw new SourceError("CONFIG", "访问受限");
 
             object? result = name switch
             {

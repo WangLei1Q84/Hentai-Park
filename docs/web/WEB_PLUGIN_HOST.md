@@ -29,7 +29,7 @@ network.confirmation仅执行声明的gate/ready、checkbox、成年日期与确
 
 原生请求、浏览器代理与资源传输共用transport-policy。301/302仅POST转GET，303除HEAD外转GET；转换时移除正文及内容头。307/308与保留方法的301/302不会跨origin重放正文或非GET/HEAD。同源有副作用重放必须显式followRedirects。跨origin仅保留User-Agent、Accept、Accept-Language、Accept-Encoding、Range、Cache-Control、Pragma，所有其他头移除；原生链一旦跨origin，后续跳转不再从来源Cookie罐重新注入凭据，即使目标也在domains中。直接请求授权账号域、同origin合法跳转仍保留Cookie。目标每跳重新检查HTTPS、公网DNS/IP钉扎及权限，最多5跳，取消关闭响应。
 
-受控浏览器会话共享 Chromium 实例与隔离 Context 池，通过本地 `browser-tunnel` 钉扎公网目标连接，完整保留 Chromium 原生 TLS（JA3/JA4）与 HTTP/2 指纹以通过 Cloudflare 等反爬校验，同时在 CDP 层校验逐跳目标域名、OAuth 受控弹窗域名及声明的 `wss://` 端点；Local 模式（或显式开启 `WEB_ALLOW_FAKE_IP=true`）兼容本地 TUN 代理网关的 Fake-IP 地址段（`198.18.0.0/15`、`2001:2::/48`）及 HTTP/SOCKS5 远端 DNS 解析。页面重导航时已关闭子target不再执行关闭操作，避免清理竞态中断新导航。
+受控浏览器会话共享 Chromium 实例与隔离 Context 池，通过本地 `browser-tunnel` 钉扎公网目标连接，完整保留 Chromium 原生 TLS（JA3/JA4）与 HTTP/2 指纹以通过 Cloudflare 等反爬校验，同时在 CDP 层校验逐跳目标域名、OAuth 受控弹窗域名及声明的 `wss://` 端点；直连在 Local 模式（或显式开启 `WEB_ALLOW_FAKE_IP=true`）兼容本地 TUN 的 Fake-IP 地址段（`198.18.0.0/15`、`2001:2::/48`）。显式 HTTP/HTTPS 代理必须在本机解析目标并校验真实公网 IP，再向该 IP 建立 CONNECT；原域名仍用于 TLS SNI 和证书校验。原生、流式资源、聊天和浏览器隧道均采用此规则，不再依赖远端 DNS 或接受 Fake-IP 哨兵；仅支持远端 DNS 或仅返回 Fake-IP 的代理配置需要调整。页面重导航时已关闭子target不再执行关闭操作，避免清理竞态中断新导航。
 
 原生媒体和图片均不自动读取或写入来源Cookie，不附加账号Authorization，也不自动制造Origin/Referer。显式Origin必须精确为来源声明域的HTTPS origin；仅Referer可使用media.referrerDomains的例外。图片Origin/Referer使用来源域和imageNetwork.domains，不继承原生media例外。原生专用x-*头须声明playback-origin并来自实际插件返回节点，仅初始媒体origin可接收。跨origin、授权刷新、HLS密钥/分片、Range和下载不扩大权限。来源账号网络与登录浏览器保留各自合法Cookie行为。具体兼容性取决于浏览器、部署环境和目标站点的实际要求。
 

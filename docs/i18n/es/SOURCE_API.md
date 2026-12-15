@@ -14,7 +14,7 @@ La versión en chino simplificado de este documento es la de referencia. Las reg
 
 - Los plugins se ejecutan en su propio motor JS dentro de la app (QuickJS integrado en el núcleo en Android y Apple, QuickJS en un subproceso del servidor en Web, un WebView2 sin interfaz en Windows), con JS moderno y `DOMParser`. La capa nativa aporta criptografía, cookies y HTTP nativo; el HTTP nativo no tiene restricciones CORS, mientras que la red del navegador y los medios siguen sus propias reglas, descritas más abajo.
 - El entorno de ejecución se inicia y se libera según sea necesario. No des por hecho que el script se ejecuta al iniciar la aplicación ni que las variables globales se conservan entre llamadas.
-- El mismo entorno ([`assets/runtime/park_runtime.js`](../../../assets/runtime/park_runtime.js)) funciona en Node, de modo que puedes probar contra sitios reales mientras desarrollas. El host de Node es una herramienta de desarrollo, no un entorno aislado para scripts no fiables.
+- El host de desarrollo de Node.js 22.13.0+ utiliza el mismo entorno ([`assets/runtime/park_runtime.js`](../../../assets/runtime/park_runtime.js)) en un subproceso de QuickJS WASM. Los plugins no se ejecutan en Node/V8; el host fija su identidad y los permisos declarados al instalarlos.
 
 ### Un plugin mínimo
 
@@ -53,14 +53,22 @@ Use a temporary ignored local validation script; verify the relevant source flow
 
 ```js
 import { loadSource } from '../tools/source-runner/host.mjs';
-const { manifest } = await loadSource('nhentai.js');
-console.log(manifest.key, manifest.version);
+const { manifest, close } = await loadSource('nhentai.js');
+try {
+  console.log(manifest.key, manifest.version);
+} finally {
+  close();
+}
 ```
 
 ```powershell
 npm ci --prefix 'tools/source-runner'
 node <local-validation-script>
 ```
+
+`loadSource()` devuelve `{ manifest, call, close }`: la carga solo inspecciona la declaración y la primera `call()` inicializa el plugin. Utiliza `call(method, ...args)` y ejecuta `close()` en `finally`. Ya no se expone el objeto `def` original.
+
+El núcleo nativo guarda la declaración completa aprobada como `authorizedManifest`, vinculada al SHA-256 del script; Windows utiliza igualmente el registro de instalación. Ni la reevaluación ni `init` amplían los permisos de red, Cookie, imágenes o cuentas. Los plugins descargados antiguos sin este registro requieren reinstalación sobre la instalación existente desde su origen; se conservan las cuentas y la biblioteca. Los plugins incluidos con la aplicación y verificados por hash siguen usando su declaración de confianza.
 
 ## Campos del manifest
 

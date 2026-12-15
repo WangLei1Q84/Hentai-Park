@@ -22,9 +22,12 @@ pub fn public_address(address: IpAddr) -> bool {
                 return public_address(v4.into());
             }
             let b = ip.octets();
-            if b[..12] == [0, 100, 255, 155, 0, 0, 0, 0, 0, 0, 0, 0]
-                || b[..6] == [0, 100, 255, 155, 0, 1]
-            {
+            // The local-use /48 may use several translation prefix lengths;
+            // reading only its last 32 bits does not identify the routed IPv4.
+            if b[..6] == [0, 100, 255, 155, 0, 1] {
+                return false;
+            }
+            if b[..12] == [0, 100, 255, 155, 0, 0, 0, 0, 0, 0, 0, 0] {
                 let octets: [u8; 4] = b[12..].try_into().unwrap();
                 return public_address(std::net::Ipv4Addr::from(octets).into());
             }

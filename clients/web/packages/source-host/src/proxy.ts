@@ -43,7 +43,7 @@ export function configureHttpProxy(value?: string, options: { allowLocal?: boole
 }
 
 /**
- * Connect via configured CONNECT proxy (resolving target hostname remotely on the proxy when address is omitted)
+ * Connect via configured CONNECT proxy to a validated IP address
  * or directly to a validated public IP. TLS SNI and certificate validation remain strictly owned by the caller.
  */
 export async function connectPinnedTunnel(
@@ -58,11 +58,12 @@ export async function connectPinnedTunnel(
     if (!address || isPrivateAddress(address.address)) {
       throw new HostError('BLOCKED', 'private proxy destination');
     }
+    const directAddress = address;
     return new Promise((resolve, reject) => {
       const socket = net.connect({
-        host: address.address,
+        host: directAddress.address,
         port: Number(target.port || 443),
-        family: address.family,
+        family: directAddress.family,
         signal,
       });
       socket.once('error', reject);
@@ -71,7 +72,13 @@ export async function connectPinnedTunnel(
     });
   }
 
-  if (address && address.address !== 'proxy-remote' && isPrivateAddress(address.address)) {
+  if (!address) {
+    const host = target.hostname.replace(/^\[|\]$/g, '');
+    const literal = net.isIP(host);
+    const resolved = literal ? [{address: host, family: literal}] : await dns.lookup(host, {all: true});
+    address = resolved.find(candidate => !isPrivateAddress(candidate.address, false));
+  }
+  if (!address || isPrivateAddress(address.address, false)) {
     throw new HostError('BLOCKED', 'private proxy destination');
   }
 
@@ -80,7 +87,7 @@ export async function connectPinnedTunnel(
     throw new HostError('BLOCKED', 'local instance proxy requires explicit deployment permission');
   }
   const endpoint = endpoints[0]!;
-  const connectHost = address && address.address !== 'proxy-remote' && net.isIP(target.hostname) ? address.address : target.hostname;
+  const connectHost = address.address;
   const authority = (connectHost.includes(':') ? `[${connectHost}]` : connectHost) + ':' + Number(target.port || 443);
   const headers: Record<string, string> = { host: authority };
   if (config.url.username || config.url.password) {

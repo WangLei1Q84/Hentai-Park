@@ -1,0 +1,72 @@
+name: Android signed release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: clients/web/.nvmrc
+      - run: pwsh -File tools/check.ps1
+      - run: node tools/platform_build.mjs notes docs/ANDROID_RELEASE_NOTES.md
+
+  android:
+    needs: checks
+    uses: ./.github/workflows/build.yml
+    with:
+      matrix: '{"include":[{"platform":"android","os":"ubuntu-24.04","arch":"arm64-armv7-x64"}]}'
+      release: true
+    secrets: inherit
+
+  publish:
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: clients/web/.nvmrc
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: distribution-android
+          path: test/distribution
+      - name: Verify signed APKs
+        env:
+          ANDROID_SIGNING_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
+        run: |
+          sdk="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)"
+          "$sdk" 'build-tools;36.0.0'
+          python3 tools/verify_android_release.py
+      - id: metadata
+        run: node tools/platform_build.mjs metadata
+      - run: node tools/platform_build.mjs notes docs/ANDROID_RELEASE_NOTES.md
+      - name: Publish verified installation packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.metadata.outputs.tag }}
+        run: |
+          gh release create "$RELEASE_TAG" test/distribution/* \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "HentaiPark $RELEASE_TAG" --notes-file test/release-notes.md --latest

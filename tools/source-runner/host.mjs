@@ -2,13 +2,11 @@
 // against the live sites without building the app.
 import fs from 'node:fs';
 import path from 'node:path';
-import vm from 'node:vm';
 import crypto from 'node:crypto';
-import {networkRequest, inDomains, declaredDomains} from './network.mjs';
+import {networkRequest, inDomains} from './network.mjs';
+import {loadIsolatedSource} from './sandbox.mjs';
 export const auditDomains = Symbol('auditDomains');
-const sourceDomains = new Map();
 import { fileURLToPath } from 'node:url';
-import { DOMParser } from 'linkedom';
 import { Cookie, CookieJar, domainMatch } from 'tough-cookie';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -42,10 +40,9 @@ export function diagnosticMessage(value) {
 }
 
 const native = {
-  async request(o) {
+  async request(o, domains) {
     const jar = cookieJar(o.source);
     const url = new URL(o.url);
-    const domains = sourceDomains.get(o.source);
     if (o.mode === 'browser') {
       const page = new URL(o.origin || url);
       if (o.bodyBase64 != null || o.followRedirects === false || !inDomains(page.hostname, domains) ||
@@ -172,35 +169,16 @@ const native = {
   },
 };
 
-// ── Runtime loading ─────────────────────────────────────────
-globalThis.DOMParser = DOMParser;
-globalThis.Park = { __native: native };
-vm.runInThisContext(fs.readFileSync(path.join(repoRoot, 'assets/runtime/park_runtime.js'), 'utf8'), {
-  filename: 'park_runtime.js',
-});
-
-export const Park = globalThis.Park;
+// Keep this host facade out of the plugin's QuickJS realm.
+export const Park = Object.freeze({__native: native});
 
 export async function loadSource(file, state = {}) {
-  const code = fs.readFileSync(path.join(repoRoot, 'assets/sources', file), 'utf8');
-  Park.__pending = null;
-  vm.runInThisContext(code, { filename: file });
-  const def = Park.__pending;
-  if (!def || typeof def.key !== 'string' || !def.key) throw new Error('插件未注册有效定义');
-  // setup 可以调用插件的 init；初始化网络也须使用同一源的权限。
-  sourceDomains.set(def.key, declaredDomains(def));
-  const manifest = await Park.setup(def.key, state);
-  sourceDomains.set(def.key, declaredDomains(manifest));
-  const call = async (method, ...args) => {
-    const res = await Park.invoke(def.key, method, args);
-    if (!res.ok) {
-      const err = new Error(`${res.error.code}: ${res.error.message}`);
-      err.code = res.error.code;
-      throw err;
-    }
-    return res.value;
-  };
-  return { manifest, call, def };
+  const directory = fs.realpathSync(path.join(repoRoot, 'assets/sources'));
+  const plugin = fs.realpathSync(path.resolve(directory, file));
+  const relative = path.relative(directory, plugin);
+  if (relative.startsWith('..') || path.isAbsolute(relative) || path.extname(plugin) !== '.js')
+    throw new Error('插件路径超出源目录');
+  return loadIsolatedSource({repoRoot, plugin, state, native});
 }
 
 /** Downloads raw bytes to check that an image URL is actually served. */

@@ -14,7 +14,7 @@ HentaiPark 的每個站點都是一個獨立的 JavaScript 外掛。應用在執
 
 - 外掛執行在應用內獨立的 JS 引擎中（Android、Apple 為核心內嵌的 QuickJS，Web 為服務端子程序中的 QuickJS，Windows 為無介面 WebView2），有完整的現代 JS 與 `DOMParser`。原生層提供加解密、Cookie 和原生 HTTP；原生 HTTP 沒有 CORS 限制，瀏覽器網路和媒體請求遵循下文各自的規則。
 - 宿主按需啟動或回收執行環境。外掛不能假設應用程式啟動時已執行指令碼，也不能依賴全域變數在多次呼叫之間保留。
-- 同一份執行時（[`assets/runtime/park_runtime.js`](../../../assets/runtime/park_runtime.js)）也能在 Node 中執行，開發時可以直接對真實站點做冒煙測試。Node 宿主只用於開發，不是不受信任指令碼的安全沙箱。
+- Node.js 22.13.0+ 的開發宿主使用同一份執行時（[`assets/runtime/park_runtime.js`](../../../assets/runtime/park_runtime.js)），透過 QuickJS WASM 子程序執行外掛。外掛不在 Node/V8 中執行；宿主固定站點歸屬與安裝宣告的權限。
 
 ### 最小外掛
 
@@ -53,14 +53,22 @@ Use a temporary ignored local validation script; verify the relevant source flow
 
 ```js
 import { loadSource } from '../tools/source-runner/host.mjs';
-const { manifest } = await loadSource('nhentai.js');
-console.log(manifest.key, manifest.version);
+const { manifest, close } = await loadSource('nhentai.js');
+try {
+  console.log(manifest.key, manifest.version);
+} finally {
+  close();
+}
 ```
 
 ```powershell
 npm ci --prefix 'tools/source-runner'
 node <local-validation-script>
 ```
+
+`loadSource()` 傳回 `{ manifest, call, close }`；僅載入宣告，第一次 `call()` 才初始化外掛。使用 `call(方法, ...參數)`，並在 `finally` 中呼叫 `close()`；不再提供原始 `def` 物件。
+
+原生端把安裝時確認的完整宣告存為 `authorizedManifest` 並綁定指令碼 SHA-256；Windows 同樣使用安裝記錄中的完整宣告。重新求值或 `init` 不得擴大網路、Cookie、圖片與帳號權限。舊版下載外掛若缺少授權宣告，必須從原來源原位重裝；帳號狀態與書庫保留。隨應用程式分發並通過摘要檢查的內建外掛仍使用可信指令碼宣告。
 
 ## manifest 欄位
 

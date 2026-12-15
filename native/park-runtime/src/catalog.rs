@@ -81,7 +81,37 @@ pub fn installed_manifest(
     call: Invocation,
 ) -> Result<Value, Error> {
     let script = read_script(root, key, digest)?;
+    if let Some(manifest) = authorized_manifest(root, key, script.as_bytes())? {
+        return Ok(manifest);
+    }
     SourceRuntime::inspect(key, script.trim_start_matches('\u{feff}'), polyfills, call)
+}
+
+fn authorized_manifest(root: &Path, key: &str, script: &[u8]) -> Result<Option<Value>, Error> {
+    let list = park_storage::plugins::registry(root).map_err(|_| Error::Storage)?;
+    let digest = format!("{:x}", Sha256::digest(script));
+    let entry = list["sources"].as_array().and_then(|rows| {
+        rows.iter().find(|row| {
+            row["key"] == key
+                && row["sha256"]
+                    .as_str()
+                    .is_some_and(|hash| hash.eq_ignore_ascii_case(&digest))
+        })
+    });
+    let Some(entry) = entry else {
+        return Err(Error::Config);
+    };
+    match entry.get("authorizedManifest") {
+        Some(manifest) if manifest.is_object() && manifest["key"] == key => {
+            Ok(Some(manifest.clone()))
+        }
+        Some(_) => Err(Error::Config),
+        // Bundled code is shipped with the application. Old downloaded
+        // registrations must be reinstalled to record the reviewed declaration;
+        // preserve their files and private state while refusing to widen access.
+        None if entry["origin"] == "builtin" => Ok(None),
+        None => Err(Error::Config),
+    }
 }
 impl SourceCatalog {
     pub fn new(
@@ -127,6 +157,9 @@ impl SourceCatalog {
     ) -> Result<(Value, String), Error> {
         let trimmed = script.trim_start_matches('\u{feff}');
         let digest = format!("{:x}", Sha256::digest(trimmed.as_bytes()));
+        if let Some(manifest) = authorized_manifest(&self.root, key, script.as_bytes())? {
+            return Ok((manifest, digest));
+        }
         let cache_key = (key.to_owned(), digest.clone());
         if let Ok(guard) = self.manifests.lock() {
             if let Some(cached) = guard.get(&cache_key) {
@@ -429,7 +462,7 @@ mod tests {
         fs::write(park_root.join("sources/warmtest.js"), script).unwrap();
         fs::write(
             park_root.join("sources.json"),
-            serde_json::json!({"sources":[{"key":"warmtest","order":0,"enabled":true,"sha256":digest}]}).to_string(),
+            serde_json::json!({"sources":[{"key":"warmtest","origin":"builtin","order":0,"enabled":true,"sha256":digest}]}).to_string(),
         )
         .unwrap();
 

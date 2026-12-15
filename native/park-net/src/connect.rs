@@ -125,6 +125,41 @@ fn filter_public_addresses(addresses: &mut Vec<SocketAddr>, allow_mihomo: bool) 
     });
 }
 
+fn proxy_targets(addresses: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, Error> {
+    // A CONNECT proxy must receive a real public destination, not a Fake-IP
+    // alias whose remote mapping can differ from the local DNS answer.
+    fn target_allowed(ip: IpAddr) -> bool {
+        if !public_address(ip) {
+            return false;
+        }
+        match ip {
+            IpAddr::V4(ip) => !matches!(ip.octets(), [198, 18 | 19, _, _]),
+            IpAddr::V6(ip) => {
+                if let Some(v4) = ip.to_ipv4_mapped() {
+                    return target_allowed(v4.into());
+                }
+                let b = ip.octets();
+                if b[..12] == [0, 100, 255, 155, 0, 0, 0, 0, 0, 0, 0, 0]
+                    || b[..6] == [0, 100, 255, 155, 0, 1]
+                {
+                    let v4: [u8; 4] = b[12..].try_into().unwrap();
+                    return target_allowed(std::net::Ipv4Addr::from(v4).into());
+                }
+                ip.segments()[..3] != [0x2001, 2, 0]
+            }
+        }
+    }
+    let targets: Vec<_> = addresses
+        .into_iter()
+        .filter(|address| target_allowed(address.ip()))
+        .collect();
+    if targets.is_empty() {
+        Err(Error::Blocked)
+    } else {
+        Ok(targets)
+    }
+}
+
 fn interleave_addresses(addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
     if addresses.len() <= 1 {
         return addresses;
@@ -221,30 +256,49 @@ pub(crate) async fn connect(
     let https = url.scheme() == "https";
 
     if let Some(proxy) = proxy {
-        let target = if let Some(ip) = pinned {
-            if !matches!(policy, AddressPolicy::Model) && !public_address(ip) {
-                return Err(Error::Blocked);
-            }
-            SocketAddr::new(ip, port).to_string()
-        } else {
-            // HTTP 代理链路直接发送经策略核准的域名，避免被本地污染 DNS 阻断或篡改目标。
-            // HTTPS 连接随后会在隧道内完成针对原域名的完整 TLS 证书校验。
+        let attempt = async {
             if !proxy_host_allowed(host, &policy) {
                 return Err(Error::Blocked);
             }
-            if host.contains(':') {
-                format!("[{host}]:{port}")
+            let targets = if matches!(policy, AddressPolicy::AllPublic) {
+                let addresses = if let Some(ip) = pinned {
+                    vec![SocketAddr::new(ip, port)]
+                } else {
+                    lookup_host((host, port))
+                        .await
+                        .map_err(|_| Error::Dns)?
+                        .collect()
+                };
+                proxy_targets(addresses)?
+                    .into_iter()
+                    .map(|address| address.to_string())
+                    .collect()
             } else {
-                format!("{host}:{port}")
+                // Only the explicitly configured AI endpoint may use private services.
+                vec![pinned
+                    .map(|ip| SocketAddr::new(ip, port).to_string())
+                    .unwrap_or_else(|| {
+                        if host.contains(':') {
+                            format!("[{host}]:{port}")
+                        } else {
+                            format!("{host}:{port}")
+                        }
+                    })]
+            };
+            let mut last = Error::Network;
+            for target in targets {
+                // Pin the CONNECT authority, retaining the original hostname for TLS/SNI.
+                let connected = match tunnel(proxy, &target, config.clone()).await {
+                    Ok(socket) if https => tls(socket, host, config.clone()).await,
+                    Ok(socket) => Ok((socket, false)),
+                    Err(error) => Err(error),
+                };
+                match connected {
+                    Ok(value) => return Ok(value),
+                    Err(error) => last = error,
+                }
             }
-        };
-        let attempt = async {
-            let socket = tunnel(proxy, &target, config.clone()).await?;
-            if https {
-                tls(socket, host, config.clone()).await
-            } else {
-                Ok((socket, false))
-            }
+            Err(last)
         };
         return tokio::time::timeout(Duration::from_secs(10), attempt)
             .await

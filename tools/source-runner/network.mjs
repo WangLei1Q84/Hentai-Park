@@ -27,7 +27,8 @@ export function publicAddress(address, allowFakeIp = true) {
   const left = words(parts[0]), right = words(parts[1]);
   const h = parts.length === 1 ? left : [...left, ...Array(8-left.length-right.length).fill(0), ...right];
   const mapped = h.slice(0, 5).every(word => word === 0) && h[5] === 0xffff;
-  const nat64 = h[0] === 0x64 && h[1] === 0xff9b && (h[2] === 1 || h.slice(2, 6).every(word => word === 0));
+  if (h[0] === 0x64 && h[1] === 0xff9b && h[2] === 1) return false;
+  const nat64 = h[0] === 0x64 && h[1] === 0xff9b && h.slice(2, 6).every(word => word === 0);
   if (mapped || nat64) {
     return publicAddress([h[6] >> 8, h[6] & 255, h[7] >> 8, h[7] & 255].join('.'), allowFakeIp);
   }
@@ -134,7 +135,8 @@ export async function networkRequest(raw, options = {}) {
   for (const name of ['host', 'content-length', 'transfer-encoding', 'connection', 'upgrade', 'proxy-authorization', 'trailer', 'te']) headers.delete(name);
 
   for (let hop = 0; hop < 20; hop++) {
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw blocked();
+    // The development bridge enforces the same TLS boundary as the application.
+    validateResource(url);
     if (options.resource) validateResource(url, options.domains);
     else if (options.domains && !inDomains(url.hostname, options.domains)) throw blocked();
     const external = options.credentialDomains && !inDomains(url.hostname, options.credentialDomains);

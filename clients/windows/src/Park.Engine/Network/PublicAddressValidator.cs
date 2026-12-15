@@ -37,6 +37,7 @@ public static class PublicAddressValidator
             if (b[0] == 172 && b[1] is >= 16 and <= 31) return false;    // 172.16.0.0/12
             if (b[0] == 192 && b[1] == 0 && b[2] == 0) return false;     // 192.0.0.0/24
             if (b[0] == 192 && b[1] == 0 && b[2] == 2) return false;     // 192.0.2.0/24 TEST-NET-1
+            if (b[0] == 192 && b[1] == 88 && b[2] == 99) return false;   // Deprecated 6to4 relay
             if (b[0] == 192 && b[1] == 168) return false;                // 192.168.0.0/16
             if (b[0] == 198 && b[1] == 51 && b[2] == 100) return false;  // 198.51.100.0/24 TEST-NET-2
             if (b[0] == 203 && b[1] == 0 && b[2] == 113) return false;   // 203.0.113.0/24 TEST-NET-3
@@ -51,6 +52,13 @@ public static class PublicAddressValidator
 
             Span<byte> b = stackalloc byte[16];
             address.TryWriteBytes(b, out _);
+
+            ReadOnlySpan<byte> nat64 = [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0];
+            ReadOnlySpan<byte> localNat64 = [0x00, 0x64, 0xff, 0x9b, 0, 1];
+            // Local-use translation may embed IPv4 at different offsets.
+            if (b.StartsWith(localNat64)) return false;
+            if (b.StartsWith(nat64))
+                return IsAllowedRemoteAddress(new IPAddress(b[12..]), allowProxyFakeIp);
 
             // ::/128 unspecified
             var allZero = true;
@@ -72,7 +80,10 @@ public static class PublicAddressValidator
             if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x02 && b[4] == 0x00 && b[5] == 0x00)
                 return allowProxyFakeIp;
 
-            return true;
+            // Native global unicast only; reject 6to4, Teredo, compatible and
+            // other special-use addresses, matching the shared Rust policy.
+            return (b[0] & 0xe0) == 0x20 && !(b[0] == 0x20 && b[1] == 0x02) &&
+                !(b[0] == 0x20 && b[1] == 0x01 && b[2] < 2);
         }
 
         return false;

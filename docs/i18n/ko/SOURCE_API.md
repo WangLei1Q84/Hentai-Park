@@ -14,7 +14,7 @@ HentaiPark의 각 사이트는 독립된 JavaScript 플러그인입니다. 앱�
 
 - 플러그인은 앱 안의 독립된 JS 엔진(Android와 Apple은 코어에 내장된 QuickJS, Web은 서버 하위 프로세스의 QuickJS, Windows는 헤드리스 WebView2)에서 실행되며 최신 JS와 `DOMParser`를 쓸 수 있습니다. 네이티브 계층이 암호화, 쿠키, 네이티브 HTTP를 제공합니다. 네이티브 HTTP에는 CORS 제한이 없고, 브라우저 통신과 미디어는 아래의 별도 규칙을 따릅니다.
 - 호스트는 필요에 따라 런타임을 시작하고 해제합니다. 앱 시작 시 스크립트가 실행되거나 호출 간에 전역 변수가 유지된다고 가정하지 마세요.
-- 같은 런타임([`assets/runtime/park_runtime.js`](../../../assets/runtime/park_runtime.js))이 Node에서도 동작하므로 개발 중에 실제 사이트로 확인할 수 있습니다. Node 호스트는 개발용이며 신뢰할 수 없는 스크립트를 위한 샌드박스가 아닙니다.
+- Node.js 22.13.0+ 개발 호스트는 같은 런타임([`assets/runtime/park_runtime.js`](../../../assets/runtime/park_runtime.js))을 QuickJS WASM 자식 프로세스에서 실행합니다. 플러그인은 Node/V8에서 실행하지 않으며 호스트가 사이트 소유권과 설치 시 선언한 권한을 고정합니다.
 
 ### 가장 작은 플러그인
 
@@ -53,14 +53,22 @@ Use a temporary ignored local validation script; verify the relevant source flow
 
 ```js
 import { loadSource } from '../tools/source-runner/host.mjs';
-const { manifest } = await loadSource('nhentai.js');
-console.log(manifest.key, manifest.version);
+const { manifest, close } = await loadSource('nhentai.js');
+try {
+  console.log(manifest.key, manifest.version);
+} finally {
+  close();
+}
 ```
 
 ```powershell
 npm ci --prefix 'tools/source-runner'
 node <local-validation-script>
 ```
+
+`loadSource()`는 `{ manifest, call, close }`를 반환합니다. 로드 시에는 선언만 확인하고 첫 `call()`에서 초기화합니다. `call(method, ...args)`를 사용하고 `finally`에서 `close()`를 호출하세요. 원본 `def` 객체는 제공하지 않습니다.
+
+네이티브 코어는 확인한 전체 선언을 스크립트 SHA-256에 연결된 `authorizedManifest`로 저장하며 Windows도 설치 기록을 사용합니다. 재평가나 `init`으로 네트워크, Cookie, 이미지, 계정 권한을 넓힐 수 없습니다. 권한 기록이 없는 이전 다운로드 플러그인은 원래 배포처에서 덮어쓰기 재설치해야 합니다. 계정 상태와 라이브러리는 유지하며, 앱에 포함된 해시 검증 플러그인은 신뢰한 선언을 사용합니다.
 
 ## manifest 필드
 

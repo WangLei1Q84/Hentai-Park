@@ -879,6 +879,9 @@ public sealed partial class SourceManager
     public async Task<SourceManifest> ReadPluginManifestAsync(InstalledSourceRecord source, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        // Downloaded plugins use the declaration saved during installation,
+        // including image/account settings. A later probe cannot grant access.
+        if (!source.IsBuiltIn) return source.Manifest;
         var hash = source.ScriptSha256;
         if (_probeManifests.TryGetValue(source.Key, out var cached) && cached.Hash == hash) return cached.Manifest;
 
@@ -890,7 +893,10 @@ public sealed partial class SourceManager
             if (hash != source.ScriptSha256 || GetSource(source.Key) != source)
                 throw new SourceError("CONFIG", "站点脚本已更改，请重新打开资源");
             if (_probeManifests.TryGetValue(source.Key, out cached) && cached.Hash == hash) return cached.Manifest;
-            var script = await File.ReadAllTextAsync(source.ScriptPath, ct).ConfigureAwait(false);
+            var bytes = await File.ReadAllBytesAsync(source.ScriptPath, ct).ConfigureAwait(false);
+            if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != hash)
+                throw new SourceError("CONFIG", "站点脚本已更改，请重新打开资源");
+            var script = Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
             var probe = await _js.ProbeScriptAsync(script, HostWindowHandle, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             if (probe.Key != source.Key || hash != source.ScriptSha256 || GetSource(source.Key) != source)
@@ -1085,15 +1091,11 @@ public sealed partial class SourceManager
             expectedScript = resume.ScriptIdentity;
         }
         var script = rec.ScriptSha256;
-        string code;
-        if (expectedScript is null) code = await File.ReadAllTextAsync(rec.ScriptPath, Encoding.UTF8, ct);
-        else
-        {
-            var bytes = await File.ReadAllBytesAsync(rec.ScriptPath, ct);
-            if (!rec.Enabled || rec.ScriptSha256 != expectedScript || Convert.ToHexStringLower(SHA256.HashData(bytes)) != expectedScript)
-                throw new SourceError("CONFIG", "站点脚本已更改，请重新打开资源");
-            code = Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
-        }
+        var bytes = await File.ReadAllBytesAsync(rec.ScriptPath, ct);
+        if (rec.ScriptSha256 != script || Convert.ToHexStringLower(SHA256.HashData(bytes)) != script ||
+            expectedScript is not null && (!rec.Enabled || script != expectedScript))
+            throw new SourceError("CONFIG", "站点脚本已更改，请重新打开资源");
+        var code = Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
         var pluginOptions = PluginSettings(rec.Key);
         pluginOptions.Remove("siteRequestHeaders");
         pluginOptions.Remove("siteUserAgent");
@@ -1112,7 +1114,10 @@ public sealed partial class SourceManager
 
         try
         {
-            return await _js.InvokeAsync(rec.Key, code, state, method, args, HostWindowHandle, ct, OnLoaded, review, expectedScript is not null,
+            // Bundled index manifests are synthesized for fast startup; their
+            // trusted script digest is checked above. Installed plugins must
+            // also match the complete declaration confirmed during installation.
+            return await _js.InvokeAsync(rec.Key, code, rec.IsBuiltIn ? null : rec.Manifest, state, method, args, HostWindowHandle, ct, OnLoaded, review, expectedScript is not null,
                 resume, manualVerification);
         }
         catch (Exception ex)

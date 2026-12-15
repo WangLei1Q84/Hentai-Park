@@ -78,7 +78,6 @@ public sealed partial class SourceManager
         try { entries = JsonSerializer.Deserialize<Registration[]>(await File.ReadAllTextAsync(RegistryPath, ct)); }
         catch (JsonException) { _registryDamaged = true; return; }
         if (entries == null) { _registryDamaged = true; return; }
-        var migrated = false;
         for (var i = 0; i < entries.Length; i++)
         {
             var entry = entries[i];
@@ -92,6 +91,10 @@ public sealed partial class SourceManager
             if (_records.ContainsKey(item.Key)) continue;
             _installed[item.Key] = entry;
             if (entry.Removed) continue;
+            // The old digest-only format did not retain the reviewed authority.
+            // Keep ownership/state, but require an in-place reinstall instead
+            // of silently authorizing a fresh, possibly dynamic declaration.
+            if (entry.Manifest == null) continue;
             var path = ScriptFile(entry.Digest);
             if (!File.Exists(path)) continue;
             var bytes = await File.ReadAllBytesAsync(path, ct);
@@ -99,14 +102,7 @@ public sealed partial class SourceManager
             SourceManifest manifest;
             try
             {
-                if (entry.Manifest == null)
-                {
-                    // An older registration only saved the digest. Inspect the matching local file once.
-                    var probe = await _js.ProbeScriptAsync(new UTF8Encoding(false, true).GetString(bytes),
-                        HostWindowHandle != 0 ? HostWindowHandle : (nint)(-3), ct);
-                    manifest = probe.Manifest;
-                }
-                else manifest = SourceManifest.FromJson(entry.Manifest);
+                manifest = SourceManifest.FromJson(entry.Manifest);
                 ValidateInstalledManifest(item, manifest);
             }
             catch (Exception) when (!ct.IsCancellationRequested)
@@ -114,19 +110,11 @@ public sealed partial class SourceManager
                 // Preserve ownership; the same repository can offer a compatible replacement.
                 continue;
             }
-            if (entry.Manifest == null)
-            {
-                entries[i] = entry with { Manifest = manifest.RawManifest };
-                _installed[item.Key] = entries[i];
-                migrated = true;
-            }
             _records[item.Key] = new InstalledSourceRecord {
                 Key=item.Key, ScriptPath=path, ScriptSha256=entry.Digest, Enabled=GetSavedEnabledState(item.Key),
                 Manifest=manifest
             };
         }
-        if (migrated && !_registryDamaged)
-            await AppPaths.WriteTextAtomicAsync(RegistryPath, JsonSerializer.Serialize(entries), ct);
     }
 
     private static void ValidateInstalledManifest(RepositoryItem item, SourceManifest manifest)

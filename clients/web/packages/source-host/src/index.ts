@@ -197,6 +197,8 @@ export function isPrivateAddress(address: string, permitFakeIp = allowFakeIpRang
       permitFakeIp,
     );
   };
+  // Local-use NAT64 can embed IPv4 at several offsets; it is not a public route.
+  if (bits >> 80n === 0x64ff9b0001n) return true;
   if (bits >> 32n === 0xffffn || bits >> 32n === 0x64ff9b0000000000000000n) return embedded();
   if (permitFakeIp && prefixContains(bits, BENCHMARK_IPV6_PREFIX, 48)) return false;
   if (
@@ -209,7 +211,10 @@ export function isPrivateAddress(address: string, permitFakeIp = allowFakeIpRang
   ) {
     return true;
   }
-  return false;
+  const first = Number(bits >> 112n);
+  const second = Number((bits >> 96n) & 0xffffn);
+  return (first & 0xe000) !== 0x2000 || first === 0x2002 ||
+    (first === 0x2001 && second < 0x200);
 }
 
 export async function validateNetworkUrl(
@@ -246,17 +251,11 @@ export async function validateNetworkUrl(
     return { target, addresses: [{ address: connectAddress, family: ipFamily }] };
   }
 
-  // When an instance HTTP/HTTPS CONNECT proxy is configured and default lookup is used,
-  // avoid poisoned local DNS resolution and let the proxy resolve the public hostname remotely.
   const ipLiteralFamily = net.isIP(target.hostname.replace(/^\[|\]$/g, ''));
   if (ipLiteralFamily) {
-    if (isPrivateAddress(target.hostname)) throw new HostError('BLOCKED', 'private address is blocked');
+    if (isPrivateAddress(target.hostname, false)) throw new HostError('BLOCKED', 'private address is blocked');
     return { target, addresses: [{ address: target.hostname.replace(/^\[|\]$/g, ''), family: ipLiteralFamily }] };
   }
-  if (hasHttpProxy() && lookup === dns.lookup) {
-    return { target, addresses: [{ address: 'proxy-remote', family: 4 }] };
-  }
-
   let addresses;
   try {
     addresses = await lookup(target.hostname, { all: true });
@@ -267,7 +266,7 @@ export async function validateNetworkUrl(
       host: target.hostname,
     });
   }
-  if (!addresses.length || addresses.some((a) => isPrivateAddress(a.address))) {
+  if (!addresses.length || addresses.some((a) => isPrivateAddress(a.address, hasHttpProxy() ? false : allowFakeIpRanges))) {
     throw new HostError('BLOCKED', 'private address is blocked', {
       reason: 'PRIVATE_ADDRESS',
       transport: 'native',
@@ -312,7 +311,6 @@ async function pinnedRequest(
     ...(payload === undefined ? {} : { 'content-length': String(payload.length) }),
   };
   const timeoutMs = clampTimeout(req.timeout, 30000);
-  const proxyRemote = addresses[0]?.address === 'proxy-remote';
 
   return new Promise((done, reject) => {
     const request = https.request(
@@ -323,15 +321,11 @@ async function pinnedRequest(
         servername: target.hostname,
         signal: req.signal,
         timeout: timeoutMs,
-        agent: pinnedProxyAgent(target, proxyRemote ? undefined : addresses[0], req.signal, timeoutMs),
-        ...(proxyRemote
-          ? {}
-          : {
-              lookup: (_host, options, callback) => {
-                const record = addresses[0]!;
-                callback(null, options.all ? addresses : record.address, record.family);
-              },
-            }),
+        agent: pinnedProxyAgent(target, addresses[0], req.signal, timeoutMs),
+        lookup: (_host, options, callback) => {
+          const record = addresses[0]!;
+          callback(null, options.all ? addresses : record.address, record.family);
+        },
       },
       (response) => {
         const chunks: Buffer[] = [];
@@ -393,7 +387,6 @@ export async function fetchPinnedResource(
 
   for (let hop = 0; ; hop++) {
     const { target, addresses } = await validateNetworkUrl(raw, domains, dns.lookup, options.allowPort === true);
-    const proxyRemote = addresses[0]?.address === 'proxy-remote';
     const response = await new Promise<Response>((done, reject) => {
       const request = https.request(
         target,
@@ -403,13 +396,9 @@ export async function fetchPinnedResource(
           servername: target.hostname,
           signal: options.signal,
           timeout: timeoutMs,
-          agent: pinnedProxyAgent(target, proxyRemote ? undefined : addresses[0], options.signal, timeoutMs),
-          ...(proxyRemote
-            ? {}
-            : {
-                lookup: (_host, value, callback) =>
-                  callback(null, value.all ? addresses : addresses[0]!.address, addresses[0]!.family),
-              }),
+          agent: pinnedProxyAgent(target, addresses[0], options.signal, timeoutMs),
+          lookup: (_host, value, callback) =>
+            callback(null, value.all ? addresses : addresses[0]!.address, addresses[0]!.family),
         },
         (res) => {
           const resHeaders = new Headers();

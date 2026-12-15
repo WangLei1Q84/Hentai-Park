@@ -53,7 +53,8 @@ node 'clients/windows/scripts/package-release.mjs' package x64
 
 - **插件沙箱与多 Profile 隔离：** 每个插件运行于独立的离屏 InPrivate WebView2 实例与虚拟来源 `https://<source>.source.park.invalid/`，启用 `default-src 'none'` CSP 并拦截全部浏览器网络请求，仅通过受控 `postMessage` 访问归属锁定的 `Park.__native` 桥。站点人工验证和网页视频分别使用一次性无痕 Profile，在线游戏使用加载前强校验名称的 `park_game_<sha256>` 持久 Profile。
 - **站点验证：** WinUI 的目录与详情请求经过插件桥和托管 HTTP 客户端。需要交互时由用户操作原站页面，见[人工验证与读取恢复](#人工验证与读取恢复)。
-- **网络、媒体代理与隐私：** 原生请求与 `127.0.0.1` 随机令牌媒体代理均强制校验公网 DNS 地址（含代理 fake-ip 段 `198.18.0.0/15`、`2001:2::/48`、mihomo 的 `fdfe:dcba:9876::/48`）与原域名 TLS 证书，按顺序保留 DNS 应答中的可用地址。直接输入的 IP 不享受 fake-ip 例外，跨源重定向自动剥离认证头且停止注入源 Cookie。酒馆 API 密钥经 Windows DPAPI 加密保存；防截屏使用 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`；自动诊断严格执行字段与文案键白名单。
+- **网络、媒体代理与隐私：** 原生请求与 `127.0.0.1` 随机令牌媒体代理均校验公网 DNS 地址与原域名 TLS 证书，按顺序保留 DNS 应答中的可用地址。直连经过本机 TUN 时保留 Fake-IP 兼容；显式 HTTP/HTTPS 代理必须先在本机解析到真实公网 IP，再以固定 IP 发出 CONNECT，TLS 仍验证原域名。显式代理不使用远端域名解析，也不接受 Fake-IP；仅支持远端 DNS 或仅返回 Fake-IP 的配置需要调整 DNS。直接输入的 IP 不享受 fake-ip 例外，跨源重定向自动剥离认证头且停止注入源 Cookie。酒馆 API 密钥经 Windows DPAPI 加密保存；防截屏使用 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`；自动诊断严格执行字段与文案键白名单。
+- 第三方插件以安装记录的完整声明作为网络、Cookie、图片和账号权限依据；脚本载入前验证摘要，在初始化前后核对声明。缺少声明的旧下载插件停止执行，可从原清单原位重装，保留账号状态与书库；不把重新探测的声明自动升级为权限。
 - 站点管理可从用户指定的 HTTPS 清单选装第三方插件并检查已装插件的更新。安装时检查脚本标识、版本和最低客户端版本。仅从原清单更新同名插件，批量卸载前列出受影响的第三方站点。
 - **数据与备份互通：** 默认数据位于 `%LOCALAPPDATA%\HentaiPark`（可执行文件同级存在 `portable.flag` 时使用 `./data`）。`park.db` 与 `.parkbak`（`version: 1`）保持与 Android 双向兼容合并；跨平台未知设置键原样保留，本机导出目录登记 `export_directories.json` 不进入备份。
 

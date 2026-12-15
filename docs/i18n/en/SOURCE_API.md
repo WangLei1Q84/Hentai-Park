@@ -14,7 +14,7 @@ The Simplified Chinese version of this document is authoritative. Site rules sta
 
 - Plugins run in their own JS engine inside the app (embedded QuickJS in the core on Android and Apple, QuickJS in a server-side subprocess on Web, a headless WebView2 on Windows), with modern JS and `DOMParser`. The native layer provides crypto, cookies and native HTTP; native HTTP has no CORS restrictions, while browser networking and media follow their own rules below.
 - The host starts and releases runtimes as needed. Do not assume the script runs at app startup or that global variables persist between calls.
-- The same runtime ([`assets/runtime/park_runtime.js`](../../../assets/runtime/park_runtime.js)) also runs in Node, so you can smoke-test against real sites while developing. The Node host is a development tool, not a security sandbox for untrusted scripts.
+- The Node.js 22.13.0+ development host reuses the same runtime ([`assets/runtime/park_runtime.js`](../../../assets/runtime/park_runtime.js)) in a QuickJS WASM child process. Plugin code does not execute in Node/V8; host bridges fix source ownership and the permissions declared at installation.
 
 ### A minimal plugin
 
@@ -53,14 +53,22 @@ Use a temporary ignored local validation script; verify the relevant source flow
 
 ```js
 import { loadSource } from '../tools/source-runner/host.mjs';
-const { manifest } = await loadSource('nhentai.js');
-console.log(manifest.key, manifest.version);
+const { manifest, close } = await loadSource('nhentai.js');
+try {
+  console.log(manifest.key, manifest.version);
+} finally {
+  close();
+}
 ```
 
 ```powershell
 npm ci --prefix 'tools/source-runner'
 node <local-validation-script>
 ```
+
+`loadSource()` returns `{ manifest, call, close }`: loading only inspects the declaration; the first `call()` initializes the plugin. Use `call(method, ...args)` and invoke `close()` in `finally`. The raw `def` object is no longer exposed.
+
+The native core stores the complete reviewed declaration as `authorizedManifest`, bound to the script SHA-256. Windows likewise uses the full installation record. Reevaluation or `init` cannot expand network, Cookie, image or account permissions. Legacy downloaded plugins without an authorization record must be reinstalled in place from the original source; account state and the library are preserved. Bundled, digest-checked plugins continue to use their trusted script declaration.
 
 ## Manifest fields
 

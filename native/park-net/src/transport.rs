@@ -651,6 +651,14 @@ impl Transport {
                 }
             }
             let url = &request.url;
+            // Android's network-security-config does not govern native Rust sockets.
+            // Site credentials and plugin-controlled requests must always use TLS.
+            if session.purpose() == crate::Purpose::Source
+                && (url.scheme() != "https"
+                    || (scope == HostScope::PluginHttp && !public_https(url)))
+            {
+                return Err(Error::Blocked);
+            }
             let target_allowed = match session.purpose() {
                 crate::Purpose::ExternalImage => public_image_https(url),
                 crate::Purpose::Media => public_https(url),

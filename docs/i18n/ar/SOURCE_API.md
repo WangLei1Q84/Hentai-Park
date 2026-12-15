@@ -16,7 +16,7 @@
 
 - تعمل الإضافات داخل محرك JS مستقل في التطبيق (QuickJS المدمج في النواة على Android وApple، وQuickJS في عملية فرعية على الخادم في Web، وWebView2 بلا واجهة على Windows)، مع JS حديثة و`DOMParser`. توفّر الطبقة الأصلية التشفير وملفات تعريف الارتباط وHTTP الأصلي؛ لا يخضع HTTP الأصلي لقيود CORS، بينما تتبع شبكة المتصفح والوسائط قواعدها الموضحة أدناه.
 - يشغّل المضيف بيئات التنفيذ ويحرّرها حسب الحاجة. لا تفترض أن النص البرمجي يعمل عند بدء التطبيق أو أن المتغيرات العامة تبقى محفوظة بين الاستدعاءات.
-- البيئة نفسها ([`assets/runtime/park_runtime.js`](../../../assets/runtime/park_runtime.js)) تعمل في Node، فيمكنك التجربة على مواقع حقيقية أثناء التطوير. مضيف Node أداة تطوير وليس بيئة معزولة للنصوص غير الموثوقة.
+- يستخدم مضيف التطوير Node.js 22.13.0+ البيئة نفسها ([`assets/runtime/park_runtime.js`](../../../assets/runtime/park_runtime.js)) داخل عملية فرعية من QuickJS WASM. لا تنفذ الإضافات داخل Node/V8؛ يثبت المضيف هوية المصدر والصلاحيات المعلنة عند التثبيت.
 
 ### أصغر إضافة
 
@@ -55,14 +55,22 @@ Use a temporary ignored local validation script; verify the relevant source flow
 
 ```js
 import { loadSource } from '../tools/source-runner/host.mjs';
-const { manifest } = await loadSource('nhentai.js');
-console.log(manifest.key, manifest.version);
+const { manifest, close } = await loadSource('nhentai.js');
+try {
+  console.log(manifest.key, manifest.version);
+} finally {
+  close();
+}
 ```
 
 ```powershell
 npm ci --prefix 'tools/source-runner'
 node <local-validation-script>
 ```
+
+تعيد `loadSource()` القيم `{ manifest, call, close }`. يفحص التحميل التعريف فقط، وتجري التهيئة مع أول `call()`. استخدم `call(method, ...args)` واستدع `close()` داخل `finally`. لم يعد كائن `def` الأصلي متاحًا.
+
+يحفظ النواة الأصلية التعريف الكامل الموافق عليه باسم `authorizedManifest` ويربطه ببصمة SHA-256 للنص، ويستخدم Windows سجل التثبيت كذلك. لا توسع إعادة التنفيذ أو `init` صلاحيات الشبكة وCookie والصور والحسابات. تتطلب الإضافات القديمة المنزلة التي تفتقد سجل الصلاحيات إعادة التثبيت فوق النسخة الحالية من مصدرها الأصلي مع الاحتفاظ بالحسابات والمكتبة. تستمر الإضافات المضمنة مع التطبيق والمتحقق من بصمتها باستخدام تعريفها الموثوق.
 
 ## حقول manifest
 
